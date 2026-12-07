@@ -1,4 +1,8 @@
-use std::{borrow::Cow, iter, sync::Arc};
+use std::{
+  borrow::Cow,
+  iter,
+  sync::{Arc, UniqueArc},
+};
 
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::{Identifiable, Identifier};
@@ -1278,79 +1282,83 @@ impl Module for ExternalModule {
   }
 
   async fn build(
-    mut self: Box<Self>,
+    mut self: UniqueArc<Self>,
     build_context: Arc<BuildContext>,
     _: Option<&Compilation>,
   ) -> Result<BoxModule> {
-    self.build_info.get_mut().module = build_context.compiler_options.output.module;
-    let resolved_external_type = self.resolve_external_type();
-    let request = match &self.request {
-      ExternalRequest::Single(request) => Some(request),
-      ExternalRequest::Map(map) => map.get(&self.external_type),
-    };
-    let has_property_selection = match (resolved_external_type, &self.request) {
-      ("umd" | "umd2", ExternalRequest::Map(map)) => ["root", "commonjs", "commonjs2", "amd"]
-        .iter()
-        .any(|external_type| {
-          map
-            .get(*external_type)
-            .is_some_and(|request| request.has_rest())
-        }),
-      _ => request.is_some_and(|request| request.has_rest()),
-    };
-    let mut can_mangle = false;
-    let mut exports_type = BuildMetaExportsType::Dynamic;
+    let can_mangle = {
+      let this = &mut *self;
+      this.build_info.get_mut().module = build_context.compiler_options.output.module;
+      let resolved_external_type = this.resolve_external_type();
+      let request = match &this.request {
+        ExternalRequest::Single(request) => Some(request),
+        ExternalRequest::Map(map) => map.get(&this.external_type),
+      };
+      let has_property_selection = match (resolved_external_type, &this.request) {
+        ("umd" | "umd2", ExternalRequest::Map(map)) => ["root", "commonjs", "commonjs2", "amd"]
+          .iter()
+          .any(|external_type| {
+            map
+              .get(*external_type)
+              .is_some_and(|request| request.has_rest())
+          }),
+        _ => request.is_some_and(|request| request.has_rest()),
+      };
+      let mut can_mangle = false;
+      let mut exports_type = BuildMetaExportsType::Dynamic;
 
-    #[allow(clippy::collapsible_match)]
-    match resolved_external_type {
-      "this" => self.build_info.get_mut().strict = false,
-      "system" => {
-        if !request.is_some_and(|r| r.has_rest()) {
-          exports_type = BuildMetaExportsType::Namespace;
-          can_mangle = true;
-        }
-      }
-      "module" => {
-        if self.build_info.get_mut().module {
+      #[allow(clippy::collapsible_match)]
+      match resolved_external_type {
+        "this" => this.build_info.get_mut().strict = false,
+        "system" => {
           if !request.is_some_and(|r| r.has_rest()) {
             exports_type = BuildMetaExportsType::Namespace;
             can_mangle = true;
           }
-        } else {
-          self.build_meta.get_mut().set_has_top_level_await(true);
+        }
+        "module" => {
+          if this.build_info.get_mut().module {
+            if !request.is_some_and(|r| r.has_rest()) {
+              exports_type = BuildMetaExportsType::Namespace;
+              can_mangle = true;
+            }
+          } else {
+            this.build_meta.get_mut().set_has_top_level_await(true);
+            if !request.is_some_and(|r| r.has_rest()) {
+              exports_type = BuildMetaExportsType::Namespace;
+              can_mangle = false;
+            }
+          }
+        }
+        "script" | "promise" => this.build_meta.get_mut().set_has_top_level_await(true),
+        "import" => {
+          this.build_meta.get_mut().set_has_top_level_await(true);
           if !request.is_some_and(|r| r.has_rest()) {
             exports_type = BuildMetaExportsType::Namespace;
             can_mangle = false;
           }
         }
+        _ => {}
       }
-      "script" | "promise" => self.build_meta.get_mut().set_has_top_level_await(true),
-      "import" => {
-        self.build_meta.get_mut().set_has_top_level_await(true);
-        if !request.is_some_and(|r| r.has_rest()) {
-          exports_type = BuildMetaExportsType::Namespace;
-          can_mangle = false;
+      // Property-selected externals keep their existing dynamic export semantics.
+      if let Some(interop) = this.interop
+        && !has_property_selection
+      {
+        match interop {
+          ExternalInterop::EsModule => exports_type = BuildMetaExportsType::Namespace,
+          ExternalInterop::Default => {
+            exports_type = BuildMetaExportsType::Default;
+            this
+              .build_meta
+              .get_mut()
+              .set_default_object(BuildMetaDefaultObject::Redirect);
+          }
         }
+        can_mangle = false;
       }
-      _ => {}
-    }
-    // Property-selected externals keep their existing dynamic export semantics.
-    if let Some(interop) = self.interop
-      && !has_property_selection
-    {
-      match interop {
-        ExternalInterop::EsModule => exports_type = BuildMetaExportsType::Namespace,
-        ExternalInterop::Default => {
-          exports_type = BuildMetaExportsType::Default;
-          self
-            .build_meta
-            .get_mut()
-            .set_default_object(BuildMetaDefaultObject::Redirect);
-        }
-      }
-      can_mangle = false;
-    }
-    self.build_meta.get_mut().set_exports_type(exports_type);
+      this.build_meta.get_mut().set_exports_type(exports_type);
+      can_mangle
+    };
     Ok(BoxModule::new(self).with_dependencies(
       vec![DependencyRef::new(StaticExportsDependency::new(
         StaticExportsSpec::True,

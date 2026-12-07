@@ -3,7 +3,7 @@ use std::{
   collections::{BTreeMap, VecDeque},
   fmt::Debug,
   mem,
-  sync::{Arc, LazyLock},
+  sync::{Arc, LazyLock, UniqueArc},
 };
 
 use rayon::prelude::*;
@@ -785,96 +785,100 @@ impl Module for ConcatenatedModule {
 
   /// the compilation is asserted to be `Some(Compilation)`, https://github.com/webpack/webpack/blob/1f99ad6367f2b8a6ef17cce0e058f7a67fb7db18/lib/optimize/ModuleConcatenationPlugin.js#L394-L418
   async fn build(
-    mut self: Box<Self>,
+    mut self: UniqueArc<Self>,
     _build_context: Arc<BuildContext>,
     compilation: Option<&Compilation>,
   ) -> Result<BoxModule> {
     let compilation = compilation.expect("should pass compilation");
 
-    let module_graph = compilation.get_module_graph();
-    let modules: IdentifierSet = self.modules.iter().map(|item| item.id).collect();
+    {
+      let this = &mut *self;
+      let module_graph = compilation.get_module_graph();
+      let modules: IdentifierSet = this.modules.iter().map(|item| item.id).collect();
 
-    let root_module = module_graph
-      .module_by_identifier(&self.root_module_ctxt.id)
-      .expect("should have root module");
+      let root_module = module_graph
+        .module_by_identifier(&this.root_module_ctxt.id)
+        .expect("should have root module");
 
-    // populate root inline_exports
-    self.build_info.get_mut().inline_exports = root_module.build_info().inline_exports;
+      // populate root inline_exports
+      this.build_info.get_mut().inline_exports = root_module.build_info().inline_exports;
 
-    // Deferred purity checks follow connections redirected to this module. Preserve
-    // the root's pure exports so concatenation cannot reactivate unused imports.
-    self.build_info.get_mut().side_effects_free =
-      root_module.build_info().side_effects_free.clone();
+      // Deferred purity checks follow connections redirected to this module. Preserve
+      // the root's pure exports so concatenation cannot reactivate unused imports.
+      this.build_info.get_mut().side_effects_free =
+        root_module.build_info().side_effects_free.clone();
 
-    let dependency_parts = self
-      .modules
-      .par_iter()
-      .map(|item| {
-        let module = module_graph
-          .module_by_identifier(&item.id)
-          .expect("should have module");
+      let dependency_parts = this
+        .modules
+        .par_iter()
+        .map(|item| {
+          let module = module_graph
+            .module_by_identifier(&item.id)
+            .expect("should have module");
 
-        let mut part = Vec::new();
-        for dep in module.get_dependencies() {
-          let inner = is_esm_dep_like(dep.as_ref())
-            && module_graph
-              .module_identifier_by_dependency_id(dep.id())
-              .is_some_and(|module_id| modules.contains(module_id));
-          if !inner {
-            part.push(dep.clone());
+          let mut part = Vec::new();
+          for dep in module.get_dependencies() {
+            let inner = is_esm_dep_like(dep.as_ref())
+              && module_graph
+                .module_identifier_by_dependency_id(dep.id())
+                .is_some_and(|module_id| modules.contains(module_id));
+            if !inner {
+              part.push(dep.clone());
+            }
           }
+          part
+        })
+        .collect::<Vec<_>>();
+      for part in dependency_parts {
+        for dependency in part {
+          this.add_dependency(dependency);
         }
-        part
-      })
-      .collect::<Vec<_>>();
-    for part in dependency_parts {
-      for dependency in part {
-        self.add_dependency(dependency);
       }
+
+      for m in this.modules.iter() {
+        let module = module_graph
+          .module_by_identifier(&m.id)
+          .expect("should have module");
+        let cur_build_info = module.build_info();
+
+        // populate cacheable
+        if !cur_build_info.cacheable {
+          this.build_info.get_mut().cacheable = false;
+        }
+
+        // populate blocks
+        for block in module.get_block_refs() {
+          this.dependencies_block.add_block(block.clone());
+        }
+        // populate diagnostic
+        this.diagnostics.extend(module.diagnostics().into_owned());
+
+        // populate topLevelDeclarations
+        let module_build_info = module.build_info();
+        if let Some(decls) = &module_build_info.top_level_declarations
+          && let Some(top_level_declarations) =
+            &mut this.build_info.get_mut().top_level_declarations
+        {
+          top_level_declarations.extend(decls.iter().cloned());
+        } else {
+          this.build_info.get_mut().top_level_declarations = None;
+        }
+
+        if module_build_info.need_create_require {
+          this.build_info.get_mut().need_create_require = true;
+        }
+
+        // populate assets
+        this.build_info.get_mut().assets.extend(
+          module_build_info
+            .assets
+            .iter()
+            .map(|(name, asset)| (name.clone(), asset.clone())),
+        );
+      }
+      // Created during seal, after the build module graph phase freezes other modules.
+      this.build_info.freeze();
     }
-
-    for m in self.modules.iter() {
-      let module = module_graph
-        .module_by_identifier(&m.id)
-        .expect("should have module");
-      let cur_build_info = module.build_info();
-
-      // populate cacheable
-      if !cur_build_info.cacheable {
-        self.build_info.get_mut().cacheable = false;
-      }
-
-      // populate blocks
-      for block in module.get_block_refs() {
-        self.dependencies_block.add_block(block.clone());
-      }
-      // populate diagnostic
-      self.diagnostics.extend(module.diagnostics().into_owned());
-
-      // populate topLevelDeclarations
-      let module_build_info = module.build_info();
-      if let Some(decls) = &module_build_info.top_level_declarations
-        && let Some(top_level_declarations) = &mut self.build_info.get_mut().top_level_declarations
-      {
-        top_level_declarations.extend(decls.iter().cloned());
-      } else {
-        self.build_info.get_mut().top_level_declarations = None;
-      }
-
-      if module_build_info.need_create_require {
-        self.build_info.get_mut().need_create_require = true;
-      }
-
-      // populate assets
-      self.build_info.get_mut().assets.extend(
-        module_build_info
-          .assets
-          .iter()
-          .map(|(name, asset)| (name.clone(), asset.clone())),
-      );
-    }
-    // Created during seal, after the build module graph phase freezes other modules.
-    self.build_info.freeze();
     Ok(BoxModule::new(self))
   }
 

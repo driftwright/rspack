@@ -1,7 +1,7 @@
 use std::{
   borrow::Cow,
   sync::{
-    Arc,
+    Arc, UniqueArc,
     atomic::{AtomicUsize, Ordering},
   },
 };
@@ -474,7 +474,7 @@ impl Module for NormalModule {
     module.loaders = ?self.loaders.iter().map(|l| l.identifier().as_str()).collect::<Vec<_>>())
   )]
   async fn build(
-    mut self: Box<Self>,
+    mut self: UniqueArc<Self>,
     build_context: Arc<BuildContext>,
     _compilation: Option<&Compilation>,
   ) -> Result<BoxModule> {
@@ -552,13 +552,15 @@ impl Module for NormalModule {
         err,
         current_loader,
       )));
-      self.mark_module_as_errored(self.diagnostics.len());
+      let diagnostics_len = self.diagnostics.len();
+      self.mark_module_as_errored(diagnostics_len);
       self.add_diagnostic(diagnostic);
 
-      self.build_info.get_mut().hash = Some(self.init_build_hash(
+      let hash = self.init_build_hash(
         &build_context.compiler_options.output,
         &self.build_meta.read(),
-      ));
+      );
+      self.build_info.get_mut().hash = Some(hash);
       return Ok(BoxModule::new(self));
     };
 
@@ -593,10 +595,11 @@ impl Module for NormalModule {
       self.code_generation_dependencies = Some(Vec::new());
       self.presentational_dependencies = Some(Vec::new());
 
-      self.build_info.get_mut().hash = Some(self.init_build_hash(
+      let hash = self.init_build_hash(
         &build_context.compiler_options.output,
         &self.build_meta.read(),
-      ));
+      );
+      self.build_info.get_mut().hash = Some(hash);
 
       return Ok(BoxModule::new(self));
     }
@@ -613,45 +616,49 @@ impl Module for NormalModule {
         side_effects_bailout,
       },
       diagnostics,
-    ) = self
-      .parser_and_generator
-      .parse(ParseContext {
-        source: source.clone(),
-        module_context: &self.context,
-        module_identifier: self.id,
-        module_parser_options: parser_options.as_deref(),
-        module_generator_options: generator_options.as_deref(),
-        module_type: &self.module_type,
-        module_layer: self.layer.as_ref(),
-        module_user_request: self
-          .user_request
-          .as_deref()
-          .unwrap_or_else(|| self.resource_data.resource()),
-        module_match_resource: self.match_resource.as_deref(),
-        module_source_map_kind: self.source_map_kind,
-        loaders: &self.loaders,
-        resource_data: &self.resource_data,
-        compiler_options: &build_context.compiler_options,
-        value_cache_versions: &build_context.value_cache_versions,
-        additional_data: loader_result.additional_data,
-        factory_meta: factory_meta.as_deref(),
-        build_info: self.build_info.get_mut(),
-        build_meta: self.build_meta.get_mut(),
-        parse_meta: loader_result.parse_meta,
-        runtime_template: &build_context.runtime_template,
-      })
-      .await?
-      .split_into_parts();
+    ) = {
+      let this = &mut *self;
+      this
+        .parser_and_generator
+        .parse(ParseContext {
+          source: source.clone(),
+          module_context: &this.context,
+          module_identifier: this.id,
+          module_parser_options: parser_options.as_deref(),
+          module_generator_options: generator_options.as_deref(),
+          module_type: &this.module_type,
+          module_layer: this.layer.as_ref(),
+          module_user_request: this
+            .user_request
+            .as_deref()
+            .unwrap_or_else(|| this.resource_data.resource()),
+          module_match_resource: this.match_resource.as_deref(),
+          module_source_map_kind: this.source_map_kind,
+          loaders: &this.loaders,
+          resource_data: &this.resource_data,
+          compiler_options: &build_context.compiler_options,
+          value_cache_versions: &build_context.value_cache_versions,
+          additional_data: loader_result.additional_data,
+          factory_meta: factory_meta.as_deref(),
+          build_info: this.build_info.get_mut(),
+          build_meta: this.build_meta.get_mut(),
+          parse_meta: loader_result.parse_meta,
+          runtime_template: &build_context.runtime_template,
+        })
+        .await?
+        .split_into_parts()
+    };
     self.source = Some(source);
     let diagnostics_start = self.diagnostics.len();
     self.add_diagnostics(diagnostics);
     for i in diagnostics_start..self.diagnostics.len() {
       if self.diagnostics[i].is_error() {
         self.mark_module_as_errored(i);
-        self.build_info.get_mut().hash = Some(self.init_build_hash(
+        let hash = self.init_build_hash(
           &build_context.compiler_options.output,
           &self.build_meta.read(),
-        ));
+        );
+        self.build_info.get_mut().hash = Some(hash);
         return Ok(BoxModule::new(self));
       }
     }
@@ -675,10 +682,11 @@ impl Module for NormalModule {
     presentational_dependencies.shrink_to_fit();
     self.presentational_dependencies = Some(presentational_dependencies);
 
-    self.build_info.get_mut().hash = Some(self.init_build_hash(
+    let hash = self.init_build_hash(
       &build_context.compiler_options.output,
       &self.build_meta.read(),
-    ));
+    );
+    self.build_info.get_mut().hash = Some(hash);
 
     Ok(BoxModule::new(self).with_dependencies(
       dependencies.into_iter().map(Into::into).collect(),

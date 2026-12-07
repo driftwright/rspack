@@ -120,10 +120,10 @@ impl MergeFrom for HashSalt {
 /// semantics instead of Rust collection-key hashing semantics.
 #[derive(Clone)]
 pub enum RspackHasher {
-  Xxhash64(Box<Xxh64>),
+  Xxhash64(Xxh64),
   Xxh3(Box<Xxh3Default>),
-  MD4(Box<md4::Md4>),
-  SHA256(Box<sha2::Sha256>),
+  MD4(md4::Md4),
+  SHA256(sha2::Sha256),
 }
 
 /// Content-hash input contract for values that participate in `RspackHasher`.
@@ -212,14 +212,16 @@ impl fmt::Debug for RspackHasher {
 }
 
 impl RspackHasher {
+  #[inline]
   pub fn new(function: &HashFunction) -> Self {
     match function {
-      HashFunction::Xxhash64 => Self::Xxhash64(Box::new(Xxh64::new(0))),
-      HashFunction::MD4 => Self::MD4(Box::new(md4::Md4::new())),
-      HashFunction::SHA256 => Self::SHA256(Box::new(sha2::Sha256::new())),
+      HashFunction::Xxhash64 => Self::Xxhash64(Xxh64::new(0)),
+      HashFunction::MD4 => Self::MD4(md4::Md4::new()),
+      HashFunction::SHA256 => Self::SHA256(sha2::Sha256::new()),
     }
   }
 
+  #[inline]
   pub fn with_salt(function: &HashFunction, salt: &HashSalt) -> Self {
     let mut this = Self::new(function);
     if let HashSalt::Salt(salt) = salt {
@@ -228,6 +230,7 @@ impl RspackHasher {
     this
   }
 
+  #[inline]
   pub fn digest(self, digest: &HashDigest) -> RspackHashDigest {
     match self {
       RspackHasher::Xxhash64(hasher) => {
@@ -249,10 +252,12 @@ impl RspackHasher {
     }
   }
 
+  #[inline]
   pub fn update<T: RspackHash + ?Sized>(&mut self, value: &T) {
     value.hash(self);
   }
 
+  #[inline]
   pub fn write(&mut self, bytes: &[u8]) {
     match self {
       RspackHasher::Xxhash64(hasher) => hasher.write(bytes),
@@ -285,7 +290,7 @@ impl RspackHasher {
       RspackHasher::Xxhash64(hasher) => hasher.finish(),
       RspackHasher::Xxh3(hasher) => hasher.digest(),
       RspackHasher::MD4(hasher) => {
-        let hash = (**hasher).clone().finalize();
+        let hash = hasher.clone().finalize();
         u64::from_be_bytes(
           hash[..8]
             .try_into()
@@ -293,7 +298,7 @@ impl RspackHasher {
         )
       }
       RspackHasher::SHA256(hasher) => {
-        let hash = (**hasher).clone().finalize();
+        let hash = hasher.clone().finalize();
         u64::from_be_bytes(
           hash[..8]
             .try_into()
@@ -310,7 +315,7 @@ impl Hasher for RspackHasher {
       RspackHasher::Xxhash64(hasher) => hasher.finish(),
       RspackHasher::Xxh3(hasher) => hasher.digest(),
       RspackHasher::MD4(hasher) => {
-        let hash = (**hasher).clone().finalize();
+        let hash = hasher.clone().finalize();
         u64::from_be_bytes(
           hash[..8]
             .try_into()
@@ -318,7 +323,7 @@ impl Hasher for RspackHasher {
         )
       }
       RspackHasher::SHA256(hasher) => {
-        let hash = (**hasher).clone().finalize();
+        let hash = hasher.clone().finalize();
         u64::from_be_bytes(
           hash[..8]
             .try_into()
@@ -328,6 +333,7 @@ impl Hasher for RspackHasher {
     }
   }
 
+  #[inline]
   fn write(&mut self, bytes: &[u8]) {
     match self {
       RspackHasher::Xxhash64(hasher) => hasher.write(bytes),

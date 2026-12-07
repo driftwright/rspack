@@ -2,14 +2,14 @@ use std::{
   any::Any,
   borrow::Cow,
   fmt::{Debug, Display, Formatter},
-  sync::{Arc, Weak},
+  sync::{Arc, UniqueArc, Weak},
 };
 
 use async_trait::async_trait;
 use json::JsonValue;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{As, AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec},
+  with::{As, AsMap, AsOption, AsPreset, AsVec},
 };
 use rspack_collections::{Identifiable, Identifier, IdentifierMap, IdentifierSet};
 use rspack_error::{Diagnosable, Result};
@@ -750,7 +750,7 @@ pub trait Module:
   /// The actual build of the module, which will be called by the `Compilation`.
   /// Build can also returns the dependencies of the module, which will be used by the `Compilation` to build the dependency graph.
   async fn build(
-    self: Box<Self>,
+    self: UniqueArc<Self>,
     _build_context: Arc<BuildContext>,
     _compilation: Option<&Compilation>,
   ) -> Result<BoxModule>;
@@ -1063,14 +1063,13 @@ pub trait ModuleExt {
 
 impl<T: Module> ModuleExt for T {
   fn boxed(self) -> BoxModule {
-    BoxModule(Box::new(self))
+    BoxModule(UniqueArc::new(self))
   }
 }
 
-/// A newtype wrapper around `Box<dyn Module>` for improved type safety.
-#[cacheable(with=AsInner)]
+/// A newtype wrapper around `UniqueArc<dyn Module>` for unique ownership while a module is being constructed.
 #[repr(transparent)]
-pub struct BoxModule(Box<dyn Module>);
+pub struct BoxModule(UniqueArc<dyn Module>);
 
 /// A built module shared by the module graph and the in-memory build cache.
 /// Build metadata has its own publication boundary. Shared modules only expose
@@ -1082,7 +1081,7 @@ pub struct ModuleRef(Arc<dyn Module>);
 
 impl From<BoxModule> for ModuleRef {
   fn from(module: BoxModule) -> Self {
-    Self(Arc::from(module.0))
+    Self(UniqueArc::into_arc(module.0))
   }
 }
 
@@ -1117,8 +1116,8 @@ impl BoxModule {
     self
   }
 
-  /// Create a new BoxModule from a boxed Module trait object.
-  pub fn new(module: Box<dyn Module>) -> Self {
+  /// Create a new BoxModule from a uniquely owned Module trait object.
+  pub fn new(module: UniqueArc<dyn Module>) -> Self {
     BoxModule(module)
   }
 
@@ -1131,47 +1130,35 @@ impl BoxModule {
   }
 }
 
-impl AsInnerConverter for BoxModule {
-  type Inner = Box<dyn Module>;
-
-  fn to_inner(&self) -> &Self::Inner {
-    &self.0
-  }
-
-  fn from_inner(data: Self::Inner) -> Self {
-    BoxModule(data)
-  }
-}
-
 impl std::ops::Deref for BoxModule {
-  type Target = Box<dyn Module>;
+  type Target = dyn Module;
 
   fn deref(&self) -> &Self::Target {
-    &self.0
+    &*self.0
   }
 }
 
 impl std::ops::DerefMut for BoxModule {
   fn deref_mut(&mut self) -> &mut Self::Target {
-    &mut self.0
+    &mut *self.0
   }
 }
 
-impl From<Box<dyn Module>> for BoxModule {
-  fn from(inner: Box<dyn Module>) -> Self {
+impl From<UniqueArc<dyn Module>> for BoxModule {
+  fn from(inner: UniqueArc<dyn Module>) -> Self {
     BoxModule(inner)
   }
 }
 
 impl AsRef<dyn Module> for BoxModule {
   fn as_ref(&self) -> &dyn Module {
-    self.0.as_ref()
+    &*self.0
   }
 }
 
 impl AsMut<dyn Module> for BoxModule {
   fn as_mut(&mut self) -> &mut dyn Module {
-    self.0.as_mut()
+    &mut *self.0
   }
 }
 
@@ -1185,7 +1172,7 @@ impl Identifiable for BoxModule {
   /// Uniquely identify a module. If two modules share the same module identifier, then they are considered as the same module.
   /// e.g `javascript/auto|<absolute-path>/index.js` and `javascript/auto|<absolute-path>/index.js` are considered as the same.
   fn identifier(&self) -> Identifier {
-    self.0.as_ref().identifier()
+    self.0.identifier()
   }
 }
 
@@ -1287,7 +1274,10 @@ pub struct LibIdentOptions<'me> {
 
 #[cfg(test)]
 mod test {
-  use std::{borrow::Cow, sync::Arc};
+  use std::{
+    borrow::Cow,
+    sync::{Arc, UniqueArc},
+  };
 
   use rspack_cacheable::cacheable;
   use rspack_collections::{Identifiable, Identifier};
@@ -1353,7 +1343,7 @@ mod test {
         }
 
         async fn build(
-          self: Box<Self>,
+          self: UniqueArc<Self>,
           _build_context: Arc<BuildContext>,
           _compilation: Option<&Compilation>,
         ) -> Result<BoxModule> {

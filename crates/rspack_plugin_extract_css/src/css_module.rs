@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, UniqueArc};
 
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::{Identifiable, Identifier};
@@ -188,11 +188,12 @@ impl Module for CssModule {
   }
 
   async fn build(
-    mut self: Box<Self>,
+    mut self: UniqueArc<Self>,
     build_context: Arc<BuildContext>,
     _compilation: Option<&Compilation>,
   ) -> Result<BoxModule> {
-    self.build_info.get_mut().hash = Some(self.compute_hash(&build_context.compiler_options));
+    let hash = self.compute_hash(&build_context.compiler_options);
+    self.build_info.get_mut().hash = Some(hash);
     Ok(BoxModule::new(self))
   }
 
